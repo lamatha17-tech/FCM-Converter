@@ -544,6 +544,81 @@
       return out;
     }
 
+    // ---------------------------------------------------------------------------
+    // Convert basic SVG shapes (<circle>, <ellipse>, <rect>, <polygon>, etc.)
+    // inside Cut-Layer into <path d="..."> so Illustrator shapes work without
+    // manually converting to Compound Path (Cmd+8).
+    // ---------------------------------------------------------------------------
+    function normalizeCutLayerShapesToPaths(svgText) {
+      const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+      const cutLayer = doc.getElementById('Cut-Layer') || doc.getElementById('cut-layer') || doc.getElementById('Cut_Layer');
+      if (!cutLayer) return svgText;
+
+      const ns = 'http://www.w3.org/2000/svg';
+      const K = 0.552284749831;
+      const num = (el, attr, def = 0) => parseFloat(el.getAttribute(attr)) || def;
+      const ellipsePath = (cx, cy, rx, ry) => {
+        const kx = rx * K, ky = ry * K;
+        return `M${cx + rx},${cy} C${cx + rx},${cy + ky} ${cx + kx},${cy + ry} ${cx},${cy + ry} ` +
+               `C${cx - kx},${cy + ry} ${cx - rx},${cy + ky} ${cx - rx},${cy} ` +
+               `C${cx - rx},${cy - ky} ${cx - kx},${cy - ry} ${cx},${cy - ry} ` +
+               `C${cx + kx},${cy - ry} ${cx + rx},${cy - ky} ${cx + rx},${cy} Z`;
+      };
+
+      const shapes = Array.from(cutLayer.querySelectorAll('circle, ellipse, rect, polygon, polyline, line'));
+      if (shapes.length === 0) return svgText;
+
+      for (const el of shapes) {
+        const tag = el.tagName.toLowerCase();
+        let d = '';
+        if (tag === 'circle') {
+          const r = num(el, 'r');
+          if (r > 0) d = ellipsePath(num(el, 'cx'), num(el, 'cy'), r, r);
+        } else if (tag === 'ellipse') {
+          const rx = num(el, 'rx'), ry = num(el, 'ry');
+          if (rx > 0 && ry > 0) d = ellipsePath(num(el, 'cx'), num(el, 'cy'), rx, ry);
+        } else if (tag === 'rect') {
+          const x = num(el, 'x'), y = num(el, 'y'), w = num(el, 'width'), h = num(el, 'height');
+          let rx = num(el, 'rx'), ry = num(el, 'ry');
+          if (!rx && ry) rx = ry;
+          if (!ry && rx) ry = rx;
+          rx = Math.min(rx, w / 2); ry = Math.min(ry, h / 2);
+          if (w > 0 && h > 0) {
+            if (rx > 0 || ry > 0) {
+              const kx = rx * K, ky = ry * K;
+              d = `M${x + rx},${y} L${x + w - rx},${y} C${x + w - rx + kx},${y} ${x + w},${y + ry - ky} ${x + w},${y + ry} ` +
+                  `L${x + w},${y + h - ry} C${x + w},${y + h - ry + ky} ${x + w - rx + kx},${y + h} ${x + w - rx},${y + h} ` +
+                  `L${x + rx},${y + h} C${x + rx - kx},${y + h} ${x},${y + h - ry + ky} ${x},${y + h - ry} ` +
+                  `L${x},${y + ry} C${x},${y + ry - ky} ${x + rx - kx},${y} ${x + rx},${y} Z`;
+            } else {
+              d = `M${x},${y} L${x + w},${y} L${x + w},${y + h} L${x},${y + h} Z`;
+            }
+          }
+        } else if (tag === 'polygon' || tag === 'polyline') {
+          const pts = (el.getAttribute('points') || '').trim().split(/[\s,]+/).map(Number);
+          if (pts.length >= 4) {
+            d = `M${pts[0]},${pts[1]}`;
+            for (let i = 2; i + 1 < pts.length; i += 2) d += ` L${pts[i]},${pts[i + 1]}`;
+            if (tag === 'polygon') d += ' Z';
+          }
+        } else if (tag === 'line') {
+          d = `M${num(el, 'x1')},${num(el, 'y1')} L${num(el, 'x2')},${num(el, 'y2')}`;
+        }
+
+        if (d) {
+          const p = doc.createElementNS(ns, 'path');
+          for (const attr of el.attributes) {
+            if (!['cx','cy','r','rx','ry','x','y','width','height','points','x1','y1','x2','y2'].includes(attr.name)) {
+              p.setAttribute(attr.name, attr.value);
+            }
+          }
+          p.setAttribute('d', d);
+          el.replaceWith(p);
+        }
+      }
+      return new XMLSerializer().serializeToString(doc);
+    }
+
     async function handleFile(file) {
       if (!wasmConvert) { setStatus('WASM module not ready.', 'error'); return; }
 
@@ -552,7 +627,8 @@
 
       try {
         // SVG is text — read as string, not ArrayBuffer
-        const svgText = await file.text();
+        const rawSvgText = await file.text();
+        const svgText = normalizeCutLayerShapesToPaths(rawSvgText);
 
         // convert() returns a JS Array: [Uint8Array, String]
         // [0] = .fcm binary
