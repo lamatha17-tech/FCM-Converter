@@ -394,48 +394,68 @@
     // ---------------------------------------------------------------------------
 
     // ---------------------------------------------------------------------------
-    // Fix DPI mismatch: WASM assumes 300 DPI SVG units, while Illustrator exports
-    // at 72 DPI (points). Detect actual DPI from width + viewBox and scale .fcm.
+    // Fix DPI mismatch & 1APP page bounds: WASM assumes 300 DPI and hardcodes
+    // 279.39 x 215.90 mm (Letter Landscape). Detect actual SVG physical size +
+    // DPI, update 1APP page/mark bounds so paths don't overflow, and scale .fcm.
     // ---------------------------------------------------------------------------
-    function detectSvgScaleTo300Dpi(svgText) {
+    function detectSvgPageInfo(svgText) {
       const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
       const svg = doc.documentElement;
       const wAttr = (svg.getAttribute('width') || '').trim();
+      const hAttr = (svg.getAttribute('height') || '').trim();
       const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/);
       const vbW = parseFloat(vb[2]);
-      if (!vbW || isNaN(vbW)) return 1;
+      const vbH = parseFloat(vb[3]);
+      if (!vbW || isNaN(vbW)) return { scale: 1, pageW01mm: 21000, pageH01mm: 29700 };
 
-      // Illustrator Save As SVG often omits width or uses "px" (at 72 DPI)
-      if (!wAttr) return 300 / 72;
+      const toInches = (attr, fallbackPx) => {
+        if (!attr) return fallbackPx / 72;
+        const m = attr.match(/^([0-9.+eE-]+)\s*(in|mm|cm|pt|pc|px)?$/i);
+        if (!m) return fallbackPx / 72;
+        const val = parseFloat(m[1]);
+        const unit = (m[2] || '').toLowerCase();
+        if (!val || isNaN(val)) return fallbackPx / 72;
+        if (unit === 'in') return val;
+        if (unit === 'mm') return val / 25.4;
+        if (unit === 'cm') return val / 2.54;
+        if (unit === 'pt') return val / 72;
+        if (unit === 'pc') return val / 6;
+        return val / 72;
+      };
 
-      const m = wAttr.match(/^([0-9.+eE-]+)\s*(in|mm|cm|pt|pc|px)?$/i);
-      if (!m) return 300 / 72;
-      const val = parseFloat(m[1]);
-      const unit = (m[2] || '').toLowerCase();
-      if (!val || isNaN(val)) return 300 / 72;
-
-      let inches = 0;
-      if (unit === 'in') inches = val;
-      else if (unit === 'mm') inches = val / 25.4;
-      else if (unit === 'cm') inches = val / 2.54;
-      else if (unit === 'pt') inches = val / 72;
-      else if (unit === 'pc') inches = val / 6;
-      else if (unit === 'px' || unit === '') inches = val / 72;
-      else return 300 / 72;
-
-      const actualDpi = vbW / inches;
+      const wInches = toInches(wAttr, vbW);
+      const hInches = toInches(hAttr, vbH || vbW);
+      const actualDpi = vbW / wInches;
       const scale = 300 / actualDpi;
-      return Math.abs(scale - 1) < 0.01 ? 1 : scale;
+
+      return {
+        scale: Math.abs(scale - 1) < 0.01 ? 1 : scale,
+        pageW01mm: Math.round(wInches * 2540),
+        pageH01mm: Math.round(hInches * 2540),
+      };
     }
 
-    function scaleFcmBytes(rawBytes, scale) {
-      if (scale === 1 || rawBytes.length < 0xd0) return rawBytes;
+    function scaleFcmBytes(rawBytes, pageInfo, markSize) {
+      const { scale, pageW01mm, pageH01mm } = pageInfo;
+      if (rawBytes.length < 0xd0) return rawBytes;
       const out = new Uint8Array(rawBytes);
       const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
 
       // Verify #VCM0100 and 1APP header
       if (view.getUint32(0, false) !== 0x2356434d) return rawBytes;
       if (view.getUint32(0x2e, false) !== 0x31415050) return rawBytes;
+
+      // Update 1APP page size (0x42, 0x46) and 4 registration marks (0x56..0x72)
+      view.setUint32(0x42, pageW01mm, true);
+      view.setUint32(0x46, pageH01mm, true);
+      const mx = markSize === 'small' ? 875 : 1346;
+      const my = markSize === 'small' ? 840 : 1311;
+      view.setUint32(0x56, mx, true);             view.setUint32(0x5a, my, true);
+      view.setUint32(0x5e, pageW01mm - mx, true); view.setUint32(0x62, my, true);
+      view.setUint32(0x66, pageW01mm - mx, true); view.setUint32(0x6a, pageH01mm - my, true);
+      view.setUint32(0x6e, mx, true);             view.setUint32(0x72, pageH01mm - my, true);
+
+      if (scale === 1) return out;
 
       const numPieces = view.getUint32(0x82, true);
       if (numPieces < 1) return rawBytes;
@@ -498,12 +518,13 @@
         // convert() returns a JS Array: [Uint8Array, String]
         // [0] = .fcm binary
         // [1] = _print.svg string
+        const markSize = document.getElementById('mark-size').value;
         const [rawFcmBytes, rawPrintSvg] = wasmConvert(svgText);
-        const fcmScale = detectSvgScaleTo300Dpi(svgText);
-        const fcmBytes = scaleFcmBytes(rawFcmBytes, fcmScale);
+        const pageInfo = detectSvgPageInfo(svgText);
+        const fcmScale = pageInfo.scale;
+        const fcmBytes = scaleFcmBytes(rawFcmBytes, pageInfo, markSize);
         
         // Process the SVG to remove cut lines and add proper corner marks
-        const markSize = document.getElementById('mark-size').value;
         const printSvg = processPrintSvg(rawPrintSvg, markSize);
 
         const stem = file.name.replace(/\.svg$/i, '');
