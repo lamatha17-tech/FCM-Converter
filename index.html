@@ -403,13 +403,16 @@
       const wAttr = (svg.getAttribute('width') || '').trim();
       const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/);
       const vbW = parseFloat(vb[2]);
-      if (!wAttr || !vbW || isNaN(vbW)) return 1;
+      if (!vbW || isNaN(vbW)) return 1;
+
+      // Illustrator Save As SVG often omits width or uses "px" (at 72 DPI)
+      if (!wAttr) return 300 / 72;
 
       const m = wAttr.match(/^([0-9.+-eE]+)\s*(in|mm|cm|pt|pc|px)?$/i);
-      if (!m) return 1;
+      if (!m) return 300 / 72;
       const val = parseFloat(m[1]);
       const unit = (m[2] || '').toLowerCase();
-      if (!val || isNaN(val)) return 1;
+      if (!val || isNaN(val)) return 300 / 72;
 
       let inches = 0;
       if (unit === 'in') inches = val;
@@ -417,7 +420,8 @@
       else if (unit === 'cm') inches = val / 2.54;
       else if (unit === 'pt') inches = val / 72;
       else if (unit === 'pc') inches = val / 6;
-      else return 1;
+      else if (unit === 'px' || unit === '') inches = val / 72;
+      else return 300 / 72;
 
       const actualDpi = vbW / inches;
       const scale = 300 / actualDpi;
@@ -506,7 +510,7 @@
         document.getElementById('out2-size').textContent = formatBytes(blobs[1].size);
 
         outputArea.classList.add('visible');
-        setStatus('Done.', 'ok');
+        setStatus(`Done. (scale ${fcmScale.toFixed(2)}x)`, 'ok');
       } catch (e) {
         setStatus(`Error: ${e.message}`, 'error');
       }
