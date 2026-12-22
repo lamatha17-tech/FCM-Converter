@@ -437,44 +437,50 @@
       if (view.getUint32(0, false) !== 0x2356434d) return rawBytes;
       if (view.getUint32(0x2e, false) !== 0x31415050) return rawBytes;
 
-      const numPieces = view.getUint32(0x80, true);
-      if (numPieces !== 1) return rawBytes;
+      const numPieces = view.getUint32(0x82, true);
+      if (numPieces < 1) return rawBytes;
 
-      // Scale piece width/height (0x90, 0x94)
-      view.setUint32(0x90, Math.round(view.getUint32(0x90, true) * scale), true);
-      view.setUint32(0x94, Math.round(view.getUint32(0x94, true) * scale), true);
+      let pieceBase = 0x86;
+      for (let pi = 0; pi < numPieces; pi++) {
+        if (pieceBase + 0x46 > out.length) break;
 
-      // Scale translation tx, ty (0xac, 0xb0)
-      view.setFloat32(0xac, view.getFloat32(0xac, true) * scale, true);
-      view.setFloat32(0xb0, view.getFloat32(0xb0, true) * scale, true);
+        // Scale piece width/height (+0x0a, +0x0e from pieceBase -> 0x90, 0x94 for piece 0)
+        view.setUint32(pieceBase + 0x0a, Math.round(view.getUint32(pieceBase + 0x0a, true) * scale), true);
+        view.setUint32(pieceBase + 0x0e, Math.round(view.getUint32(pieceBase + 0x0e, true) * scale), true);
 
-      const numOutlines = view.getUint32(0xc8, true);
-      let pos = 0xcc;
-      for (let i = 0; i < numOutlines; i++) {
-        if (pos + 4 > out.length) break;
-        const outlineLen = view.getUint32(pos, true);
-        pos += 4;
-        const outlineEnd = pos + outlineLen;
-        if (outlineEnd > out.length || outlineLen < 28) break;
+        // Scale translation tx, ty (+0x26, +0x2a from pieceBase -> 0xac, 0xb0 for piece 0)
+        view.setFloat32(pieceBase + 0x26, view.getFloat32(pieceBase + 0x26, true) * scale, true);
+        view.setFloat32(pieceBase + 0x2a, view.getFloat32(pieceBase + 0x2a, true) * scale, true);
 
-        // Scale start point at +20, +24
-        view.setInt32(pos + 20, Math.round(view.getInt32(pos + 20, true) * scale), true);
-        view.setInt32(pos + 24, Math.round(view.getInt32(pos + 24, true) * scale), true);
+        const numOutlines = view.getUint32(pieceBase + 0x42, true);
+        let pos = pieceBase + 0x46;
+        for (let i = 0; i < numOutlines; i++) {
+          if (pos + 4 > out.length) break;
+          const outlineLen = view.getUint32(pos, true);
+          pos += 4;
+          const outlineEnd = pos + outlineLen;
+          if (outlineEnd > out.length || outlineLen < 28) break;
 
-        let segPos = pos + 28;
-        while (segPos + 8 <= outlineEnd) {
-          const segType = view.getInt32(segPos, true);
-          const segCount = view.getInt32(segPos + 4, true);
-          segPos += 8;
-          const numPts = segType === 1 ? segCount * 3 : segCount;
-          if (segPos + numPts * 8 > outlineEnd) break;
-          for (let p = 0; p < numPts; p++) {
-            view.setInt32(segPos, Math.round(view.getInt32(segPos, true) * scale), true);
-            view.setInt32(segPos + 4, Math.round(view.getInt32(segPos + 4, true) * scale), true);
+          // Scale start point at +20, +24
+          view.setInt32(pos + 20, Math.round(view.getInt32(pos + 20, true) * scale), true);
+          view.setInt32(pos + 24, Math.round(view.getInt32(pos + 24, true) * scale), true);
+
+          let segPos = pos + 28;
+          while (segPos + 8 <= outlineEnd) {
+            const segType = view.getInt32(segPos, true);
+            const segCount = view.getInt32(segPos + 4, true);
             segPos += 8;
+            const numPts = segType === 1 ? segCount * 3 : segCount;
+            if (segPos + numPts * 8 > outlineEnd) break;
+            for (let p = 0; p < numPts; p++) {
+              view.setInt32(segPos, Math.round(view.getInt32(segPos, true) * scale), true);
+              view.setInt32(segPos + 4, Math.round(view.getInt32(segPos + 4, true) * scale), true);
+              segPos += 8;
+            }
           }
+          pos = outlineEnd;
         }
-        pos = outlineEnd;
+        pieceBase = pos;
       }
       return out;
     }
