@@ -393,6 +393,88 @@
     }
     // ---------------------------------------------------------------------------
 
+    // ---------------------------------------------------------------------------
+    // Fix DPI mismatch: WASM assumes 300 DPI SVG units, while Illustrator exports
+    // at 72 DPI (points). Detect actual DPI from width + viewBox and scale .fcm.
+    // ---------------------------------------------------------------------------
+    function detectSvgScaleTo300Dpi(svgText) {
+      const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+      const svg = doc.documentElement;
+      const wAttr = (svg.getAttribute('width') || '').trim();
+      const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/);
+      const vbW = parseFloat(vb[2]);
+      if (!wAttr || !vbW || isNaN(vbW)) return 1;
+
+      const m = wAttr.match(/^([0-9.+-eE]+)\s*(in|mm|cm|pt|pc|px)?$/i);
+      if (!m) return 1;
+      const val = parseFloat(m[1]);
+      const unit = (m[2] || '').toLowerCase();
+      if (!val || isNaN(val)) return 1;
+
+      let inches = 0;
+      if (unit === 'in') inches = val;
+      else if (unit === 'mm') inches = val / 25.4;
+      else if (unit === 'cm') inches = val / 2.54;
+      else if (unit === 'pt') inches = val / 72;
+      else if (unit === 'pc') inches = val / 6;
+      else return 1;
+
+      const actualDpi = vbW / inches;
+      const scale = 300 / actualDpi;
+      return Math.abs(scale - 1) < 0.01 ? 1 : scale;
+    }
+
+    function scaleFcmBytes(rawBytes, scale) {
+      if (scale === 1 || rawBytes.length < 0xd0) return rawBytes;
+      const out = new Uint8Array(rawBytes);
+      const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+
+      // Verify #VCM0100 and 1APP header
+      if (view.getUint32(0, false) !== 0x2356434d) return rawBytes;
+      if (view.getUint32(0x2e, false) !== 0x31415050) return rawBytes;
+
+      const numPieces = view.getUint32(0x80, true);
+      if (numPieces !== 1) return rawBytes;
+
+      // Scale piece width/height (0x90, 0x94)
+      view.setUint32(0x90, Math.round(view.getUint32(0x90, true) * scale), true);
+      view.setUint32(0x94, Math.round(view.getUint32(0x94, true) * scale), true);
+
+      // Scale translation tx, ty (0xac, 0xb0)
+      view.setFloat32(0xac, view.getFloat32(0xac, true) * scale, true);
+      view.setFloat32(0xb0, view.getFloat32(0xb0, true) * scale, true);
+
+      const numOutlines = view.getUint32(0xc8, true);
+      let pos = 0xcc;
+      for (let i = 0; i < numOutlines; i++) {
+        if (pos + 4 > out.length) break;
+        const outlineLen = view.getUint32(pos, true);
+        pos += 4;
+        const outlineEnd = pos + outlineLen;
+        if (outlineEnd > out.length || outlineLen < 28) break;
+
+        // Scale start point at +20, +24
+        view.setInt32(pos + 20, Math.round(view.getInt32(pos + 20, true) * scale), true);
+        view.setInt32(pos + 24, Math.round(view.getInt32(pos + 24, true) * scale), true);
+
+        let segPos = pos + 28;
+        while (segPos + 8 <= outlineEnd) {
+          const segType = view.getInt32(segPos, true);
+          const segCount = view.getInt32(segPos + 4, true);
+          segPos += 8;
+          const numPts = segType === 1 ? segCount * 3 : segCount;
+          if (segPos + numPts * 8 > outlineEnd) break;
+          for (let p = 0; p < numPts; p++) {
+            view.setInt32(segPos, Math.round(view.getInt32(segPos, true) * scale), true);
+            view.setInt32(segPos + 4, Math.round(view.getInt32(segPos + 4, true) * scale), true);
+            segPos += 8;
+          }
+        }
+        pos = outlineEnd;
+      }
+      return out;
+    }
+
     async function handleFile(file) {
       if (!wasmConvert) { setStatus('WASM module not ready.', 'error'); return; }
 
@@ -406,7 +488,9 @@
         // convert() returns a JS Array: [Uint8Array, String]
         // [0] = .fcm binary
         // [1] = _print.svg string
-        const [fcmBytes, rawPrintSvg] = wasmConvert(svgText);
+        const [rawFcmBytes, rawPrintSvg] = wasmConvert(svgText);
+        const fcmScale = detectSvgScaleTo300Dpi(svgText);
+        const fcmBytes = scaleFcmBytes(rawFcmBytes, fcmScale);
         
         // Process the SVG to remove cut lines and add proper corner marks
         const markSize = document.getElementById('mark-size').value;
