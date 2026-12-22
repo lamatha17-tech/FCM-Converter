@@ -435,40 +435,79 @@
       };
     }
 
+    function makeBlank88x88Bmp() {
+      // 88x88 1-bit BMP: 14-byte file header + 40-byte DIB + 8-byte palette + 88*12=1056 pixel bytes = 1118 bytes
+      const bmp = new Uint8Array(1118);
+      const dv = new DataView(bmp.buffer);
+      bmp[0] = 0x42; bmp[1] = 0x4d; // "BM"
+      dv.setUint32(2, 1118, true);  // file size
+      dv.setUint32(10, 62, true);   // pixel data offset
+      dv.setUint32(14, 40, true);   // DIB header size
+      dv.setInt32(18, 88, true);    // width
+      dv.setInt32(22, 88, true);    // height
+      dv.setUint16(26, 1, true);    // planes
+      dv.setUint16(28, 1, true);    // bpp
+      dv.setUint32(34, 1056, true); // image size
+      dv.setInt32(38, 3780, true);  // x ppm
+      dv.setInt32(42, 3780, true);  // y ppm
+      dv.setUint32(46, 2, true);    // colors used
+      dv.setUint32(50, 2, true);    // important colors
+      // Palette: 0 = black (0,0,0,0), 1 = white (255,255,255,0)
+      dv.setUint32(58, 0x00ffffff, true);
+      // Fill pixels with white (1s), pad last byte of each 12-byte row to 0x00
+      for (let r = 0; r < 88; r++) {
+        const rowOff = 62 + r * 12;
+        for (let b = 0; b < 11; b++) bmp[rowOff + b] = 0xff;
+        bmp[rowOff + 11] = 0x00;
+      }
+      return bmp;
+    }
+
     function scaleFcmBytes(rawBytes, pageInfo, markSize) {
       const { scale, pageW01mm, pageH01mm } = pageInfo;
       if (rawBytes.length < 0xd0) return rawBytes;
-      const out = new Uint8Array(rawBytes);
+
+      // Verify #VCM0100 and 1APP header at 0x2e (when no thumbnail is present)
+      const inView = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+      if (inView.getUint32(0, false) !== 0x2356434d) return rawBytes;
+      if (inView.getUint32(0x2e, false) !== 0x31415050) return rawBytes;
+
+      // Insert 1118-byte 88x88 1-bit BMP thumbnail so Brother SDX1200 can preview without crashing
+      const bmp = makeBlank88x88Bmp();
+      const out = new Uint8Array(0x25 + bmp.length + (rawBytes.length - 0x2e));
+      out.set(rawBytes.subarray(0, 0x21), 0);
       const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+      view.setUint32(0x0c, 0x047f, true); // 1151: offset from byte 4 to 1APP (0x0483)
+      view.setUint32(0x21, bmp.length, true); // 1118: BMP size
+      out.set(bmp, 0x25);
+      out.set(rawBytes.subarray(0x2e), 0x25 + bmp.length);
 
-      // Verify #VCM0100 and 1APP header
-      if (view.getUint32(0, false) !== 0x2356434d) return rawBytes;
-      if (view.getUint32(0x2e, false) !== 0x31415050) return rawBytes;
+      const appBase = 0x25 + bmp.length; // 0x0483
 
-      // Update 1APP page size (0x42, 0x46) and 4 registration marks (0x56..0x72)
-      view.setUint32(0x42, pageW01mm, true);
-      view.setUint32(0x46, pageH01mm, true);
+      // Update 1APP page size (+0x14, +0x18) and 4 registration marks (+0x28..+0x44)
+      view.setUint32(appBase + 0x14, pageW01mm, true);
+      view.setUint32(appBase + 0x18, pageH01mm, true);
       const mx = markSize === 'small' ? 875 : 1346;
       const my = markSize === 'small' ? 840 : 1311;
-      view.setUint32(0x56, mx, true);             view.setUint32(0x5a, my, true);
-      view.setUint32(0x5e, pageW01mm - mx, true); view.setUint32(0x62, my, true);
-      view.setUint32(0x66, pageW01mm - mx, true); view.setUint32(0x6a, pageH01mm - my, true);
-      view.setUint32(0x6e, mx, true);             view.setUint32(0x72, pageH01mm - my, true);
+      view.setUint32(appBase + 0x28, mx, true);             view.setUint32(appBase + 0x2c, my, true);
+      view.setUint32(appBase + 0x30, pageW01mm - mx, true); view.setUint32(appBase + 0x34, my, true);
+      view.setUint32(appBase + 0x38, pageW01mm - mx, true); view.setUint32(appBase + 0x3c, pageH01mm - my, true);
+      view.setUint32(appBase + 0x40, mx, true);             view.setUint32(appBase + 0x44, pageH01mm - my, true);
 
       if (scale === 1) return out;
 
-      const numPieces = view.getUint32(0x82, true);
-      if (numPieces < 1) return rawBytes;
+      const numPieces = view.getUint32(appBase + 0x54, true);
+      if (numPieces < 1) return out;
 
-      let pieceBase = 0x86;
+      let pieceBase = appBase + 0x58;
       for (let pi = 0; pi < numPieces; pi++) {
         if (pieceBase + 0x46 > out.length) break;
 
-        // Scale piece width/height (+0x0a, +0x0e from pieceBase -> 0x90, 0x94 for piece 0)
+        // Scale piece width/height (+0x0a, +0x0e from pieceBase)
         view.setUint32(pieceBase + 0x0a, Math.round(view.getUint32(pieceBase + 0x0a, true) * scale), true);
         view.setUint32(pieceBase + 0x0e, Math.round(view.getUint32(pieceBase + 0x0e, true) * scale), true);
 
-        // Scale translation tx, ty (+0x26, +0x2a from pieceBase -> 0xac, 0xb0 for piece 0)
+        // Scale translation tx, ty (+0x26, +0x2a from pieceBase)
         view.setFloat32(pieceBase + 0x26, view.getFloat32(pieceBase + 0x26, true) * scale, true);
         view.setFloat32(pieceBase + 0x2a, view.getFloat32(pieceBase + 0x2a, true) * scale, true);
 
