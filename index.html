@@ -408,7 +408,7 @@
       // Illustrator Save As SVG often omits width or uses "px" (at 72 DPI)
       if (!wAttr) return 300 / 72;
 
-      const m = wAttr.match(/^([0-9.+-eE]+)\s*(in|mm|cm|pt|pc|px)?$/i);
+      const m = wAttr.match(/^([0-9.+eE-]+)\s*(in|mm|cm|pt|pc|px)?$/i);
       if (!m) return 300 / 72;
       const val = parseFloat(m[1]);
       const unit = (m[2] || '').toLowerCase();
